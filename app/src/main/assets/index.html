@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#5b2a86">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Voice Goofer</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; font-family: "Trebuchet MS", system-ui, sans-serif;
+    background: linear-gradient(160deg, #5b2a86, #2a7de1); color: #fff;
+    min-height: 100vh; display: flex; justify-content: center;
+  }
+  .app { width: 100%; max-width: 520px; padding: 16px; }
+  h1 { text-align: center; margin: 6px 0 2px; font-size: 2rem; letter-spacing: 1px; }
+  .status { text-align: center; min-height: 1.6em; font-size: 1.1rem; opacity: .95; margin-bottom: 10px; }
+  .card { background: rgba(255,255,255,.14); border-radius: 22px; padding: 14px; margin-bottom: 14px; }
+  .row { display: flex; gap: 10px; }
+  button {
+    flex: 1; border: none; border-radius: 18px; padding: 18px 8px;
+    font-size: 1.25rem; font-weight: bold; color: #222; background: #ffd23f;
+    box-shadow: 0 5px 0 rgba(0,0,0,.25); cursor: pointer; font-family: inherit;
+  }
+  button:active { transform: translateY(3px); box-shadow: 0 2px 0 rgba(0,0,0,.25); }
+  button:disabled { opacity: .4; }
+  .rec { background: #ff5a5f; color: #fff; }
+  .rec.on { animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { background: #b3001b; } }
+  .play { background: #3ddc97; }
+  .save { background: #7fd1ff; }
+  .preset { font-size: 1rem; padding: 12px 4px; background: #fff; }
+  .slabel { display: flex; justify-content: space-between; align-items: center; font-size: 1.1rem; margin: 6px 2px; }
+  .slabel b { font-size: 1.2rem; }
+  .ends { display: flex; justify-content: space-between; font-size: 2rem; }
+  input[type=range] { width: 100%; height: 44px; accent-color: #ffd23f; }
+  .hidden { display: none; }
+  .small { font-size: .85rem; opacity: .8; text-align: center; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>🎤 Voice Goofer</h1>
+  <div class="status" id="status">Record your voice or open a sound!</div>
+
+  <div class="card">
+    <div class="row">
+      <button class="rec" id="recBtn">🎙️ Record</button>
+      <button id="openBtn">📂 Open</button>
+    </div>
+    <input type="file" id="fileIn" accept="audio/*" class="hidden">
+  </div>
+
+  <div class="card">
+    <div class="slabel"><span>Speed</span><b id="speedVal">Normal</b></div>
+    <div class="ends"><span>🐢</span><span>🐇</span></div>
+    <input type="range" id="speed" min="0.5" max="2" step="0.05" value="1">
+
+    <div class="slabel" style="margin-top:10px"><span>Voice</span><b id="pitchVal">Normal</b></div>
+    <div class="ends"><span>🐻</span><span>🐭</span></div>
+    <input type="range" id="pitch" min="-12" max="12" step="1" value="0">
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="preset" data-s="1.15" data-p="9">🐿️ Chipmunk</button>
+      <button class="preset" data-s="0.85" data-p="-9">👹 Monster</button>
+      <button class="preset" data-s="1" data-p="0">😀 Normal</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="preset" data-s="0.6" data-p="0">🦥 Sloth</button>
+      <button class="preset" data-s="1.8" data-p="0">⚡ Zoom</button>
+      <button class="preset" data-s="1" data-p="12">🎈 Balloon</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="play" id="playBtn" disabled>▶️ Play</button>
+      <button class="save" id="saveBtn" disabled>💾 Save</button>
+    </div>
+  </div>
+  <div class="small" id="saveNote">Saved sounds go to the Downloads folder.</div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const statusEl = $("status");
+let ctx = null, original = null, processed = null, processedKey = "";
+let mediaRec = null, chunks = [], recTimer = null, recStart = 0;
+let playing = null;
+
+function getCtx() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === "suspended") ctx.resume();
+  return ctx;
+}
+function say(t) { statusEl.textContent = t; }
+
+/* ---------- Load / record ---------- */
+async function loadBlob(blob, label) {
+  try {
+    say("Loading… ⏳");
+    const buf = await blob.arrayBuffer();
+    const decoded = await getCtx().decodeAudioData(buf);
+    original = toMono(decoded);
+    processed = null; processedKey = "";
+    $("playBtn").disabled = false; $("saveBtn").disabled = false;
+    say(label + " (" + original.duration.toFixed(1) + "s) — press Play!");
+  } catch (e) {
+    say("Hmm, couldn't open that sound 😕");
+  }
+}
+function toMono(b) {
+  const out = getCtx().createBuffer(1, b.length, b.sampleRate);
+  const o = out.getChannelData(0);
+  for (let c = 0; c < b.numberOfChannels; c++) {
+    const d = b.getChannelData(c);
+    for (let i = 0; i < d.length; i++) o[i] += d[i] / b.numberOfChannels;
+  }
+  return out;
+}
+
+$("recBtn").onclick = async () => {
+  stopPlay();
+  if (mediaRec && mediaRec.state === "recording") { mediaRec.stop(); return; }
+  if (!navigator.mediaDevices || !window.MediaRecorder) {
+    // Fallback: let the device's own recorder do it
+    $("fileIn").setAttribute("capture", "");
+    $("fileIn").click();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    chunks = [];
+    mediaRec = new MediaRecorder(stream);
+    mediaRec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    mediaRec.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      clearInterval(recTimer);
+      $("recBtn").classList.remove("on");
+      $("recBtn").textContent = "🎙️ Record";
+      loadBlob(new Blob(chunks, { type: mediaRec.mimeType }), "Got it! 🎉");
+    };
+    mediaRec.start();
+    recStart = Date.now();
+    $("recBtn").classList.add("on");
+    $("recBtn").textContent = "⏹️ Stop";
+    recTimer = setInterval(() => {
+      const s = (Date.now() - recStart) / 1000;
+      say("Recording… " + s.toFixed(0) + "s 🔴");
+      if (s >= 120) mediaRec.stop(); // 2 minute cap
+    }, 250);
+    say("Recording… 0s 🔴");
+  } catch (e) {
+    say("Mic not allowed 🙉 — check permissions");
+  }
+};
+
+$("openBtn").onclick = () => { stopPlay(); $("fileIn").removeAttribute("capture"); $("fileIn").click(); };
+$("fileIn").onchange = e => {
+  const f = e.target.files[0];
+  if (f) loadBlob(f, "Opened! 📂");
+  e.target.value = "";
+};
+
+/* ---------- Controls ---------- */
+function speedText(v) {
+  v = +v;
+  if (Math.abs(v - 1) < 0.01) return "Normal";
+  return v < 1 ? "Slow ×" + v.toFixed(2) : "Fast ×" + v.toFixed(2);
+}
+function pitchText(v) {
+  v = +v;
+  if (v === 0) return "Normal";
+  return v > 0 ? "Squeaky +" + v : "Deep " + v;
+}
+function updateLabels() {
+  $("speedVal").textContent = speedText($("speed").value);
+  $("pitchVal").textContent = pitchText($("pitch").value);
+}
+$("speed").oninput = $("pitch").oninput = () => { updateLabels(); stopPlay(); };
+document.querySelectorAll(".preset").forEach(b => b.onclick = () => {
+  $("speed").value = b.dataset.s; $("pitch").value = b.dataset.p;
+  updateLabels(); stopPlay();
+  if (original) play();
+});
+updateLabels();
+if (window.AndroidSaver) $("saveNote").textContent = "Saved sounds go to Music › Voice Goofer.";
+
+/* ---------- Processing: pitch (resample) + speed (WSOLA time-stretch) ---------- */
+function getProcessed() {
+  const s = +$("speed").value, semis = +$("pitch").value;
+  const key = s + "|" + semis;
+  if (processed && processedKey === key) return processed;
+  const p = Math.pow(2, semis / 12);
+  let x = original.getChannelData(0);
+
+  // 1) Resample to shift pitch (also changes length by 1/p)
+  if (p !== 1) x = resample(x, p);
+  // 2) Time-stretch so final length = original / speed
+  const targetLen = Math.round(original.length / s);
+  const r = targetLen / x.length;
+  if (Math.abs(r - 1) > 0.005) x = wsola(x, r, original.sampleRate);
+
+  // Gentle peak protection
+  let peak = 0;
+  for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
+  if (peak > 0.98) { const g = 0.98 / peak; for (let i = 0; i < x.length; i++) x[i] *= g; }
+
+  const out = getCtx().createBuffer(1, x.length, original.sampleRate);
+  out.copyToChannel(x, 0);
+  processed = out; processedKey = key;
+  return out;
+}
+
+function resample(x, factor) {
+  const n = Math.floor(x.length / factor);
+  const y = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const pos = i * factor, i0 = Math.floor(pos), f = pos - i0;
+    const a = x[i0] || 0, b = x[i0 + 1] || 0;
+    y[i] = a + (b - a) * f;
+  }
+  return y;
+}
+
+function wsola(x, r, sr) {
+  const win = sr > 30000 ? 1024 : 512;
+  const Hs = win / 2, Ha = Hs / r;
+  const tol = win / 8;
+  const w = new Float32Array(win);
+  for (let i = 0; i < win; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / win);
+  const outLen = Math.ceil(x.length * r);
+  const y = new Float32Array(outLen + win);
+  const at = i => (i >= 0 && i < x.length) ? x[i] : 0;
+
+  let prev = 0; // input position of last chosen frame
+  for (let k = 0, outPos = 0; outPos < outLen; k++, outPos += Hs) {
+    const nominal = Math.round(k * Ha);
+    let best = nominal;
+    if (k > 0) {
+      const target = prev + Hs; // natural continuation
+      let bestScore = -Infinity;
+      for (let d = -tol; d <= tol; d += 2) {
+        const c = nominal + d;
+        let score = 0;
+        for (let j = 0; j < win; j += 4) score += at(c + j) * at(target + j);
+        if (score > bestScore) { bestScore = score; best = c; }
+      }
+    }
+    for (let j = 0; j < win; j++) y[outPos + j] += at(best + j) * w[j];
+    prev = best;
+  }
+  return y.subarray(0, outLen);
+}
+
+/* ---------- Play / Save ---------- */
+function stopPlay() {
+  if (playing) { try { playing.stop(); } catch (e) {} playing = null; }
+  $("playBtn").textContent = "▶️ Play";
+}
+function play() {
+  stopPlay();
+  say("Working on it… 🛠️");
+  setTimeout(() => {
+    const buf = getProcessed();
+    const src = getCtx().createBufferSource();
+    src.buffer = buf; src.connect(getCtx().destination);
+    src.onended = () => { if (playing === src) { playing = null; $("playBtn").textContent = "▶️ Play"; say("Try another voice! 🎛️"); } };
+    src.start(); playing = src;
+    $("playBtn").textContent = "⏹️ Stop";
+    say("Playing! 🔊");
+  }, 30);
+}
+$("playBtn").onclick = () => { if (!original) return; playing ? stopPlay() : play(); };
+
+$("saveBtn").onclick = () => {
+  if (!original) return;
+  say("Saving… 💾");
+  setTimeout(() => {
+    const blob = toWav(getProcessed());
+    const d = new Date(), pad = n => String(n).padStart(2, "0");
+    const name = "goofy-voice-" + d.getFullYear() + pad(d.getMonth()+1) + pad(d.getDate()) +
+                 "-" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + ".wav";
+    if (window.AndroidSaver) {
+      const fr = new FileReader();
+      fr.onload = () => {
+        const r = AndroidSaver.save(name, fr.result.split(",")[1]);
+        say(r === "ok" ? "Saved to Music ✅" : "Couldn't save 😕");
+      };
+      fr.readAsDataURL(blob);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    say("Saved " + name + " ✅");
+  }, 30);
+};
+
+function toWav(buf) {
+  const data = buf.getChannelData(0), sr = buf.sampleRate, n = data.length;
+  const ab = new ArrayBuffer(44 + n * 2), v = new DataView(ab);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0, o = 44; i < n; i++, o += 2) {
+    const s = Math.max(-1, Math.min(1, data[i]));
+    v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([ab], { type: "audio/wav" });
+}
+</script>
+</body>
+</html>
