@@ -99,15 +99,80 @@ function getCtx() {
 function say(t) { statusEl.textContent = t; }
 
 /* ---------- Load / record ---------- */
+function setOriginal(buf, label) {
+  original = buf;
+  processed = null; processedKey = "";
+  $("playBtn").disabled = false; $("saveBtn").disabled = false;
+  say(label + " (" + original.duration.toFixed(1) + "s) — press Play!");
+}
+function parseWav(ab) {
+  const v = new DataView(ab);
+  let ch = 1, rate = 22050, bits = 16, off = 12, dataOff = -1, dataLen = 0;
+  while (off + 8 <= v.byteLength) {
+    const id = String.fromCharCode(v.getUint8(off), v.getUint8(off+1), v.getUint8(off+2), v.getUint8(off+3));
+    const len = v.getUint32(off + 4, true);
+    if (id === "fmt ") { ch = v.getUint16(off + 10, true); rate = v.getUint32(off + 12, true); bits = v.getUint16(off + 22, true); }
+    if (id === "data") { dataOff = off + 8; dataLen = Math.min(len, v.byteLength - dataOff); break; }
+    off += 8 + len + (len % 2);
+  }
+  if (dataOff < 0 || bits !== 16) throw new Error("bad wav");
+  const frames = Math.floor(dataLen / (2 * ch));
+  const buf = getCtx().createBuffer(1, Math.max(frames, 1), rate);
+  const o = buf.getChannelData(0);
+  for (let i = 0; i < frames; i++) {
+    let s = 0;
+    for (let c = 0; c < ch; c++) s += v.getInt16(dataOff + (i * ch + c) * 2, true);
+    o[i] = s / ch / 32768;
+  }
+  return buf;
+}
+function loadUrl(url, label) {
+  say("Loading… ⏳");
+  const x = new XMLHttpRequest();
+  x.open("GET", url); x.responseType = "arraybuffer";
+  x.onload = () => {
+    try { setOriginal(parseWav(x.response), label); }
+    catch (e) { say("Hmm, couldn't open that sound 😕"); }
+  };
+  x.onerror = () => say("Hmm, couldn't open that sound 😕");
+  x.send();
+}
+let nativeRec = false;
+function nativeRecToggle() {
+  if (!nativeRec) {
+    const r = AndroidAudio.startRecording();
+    if (r === "noperm") { say("Tap Allow for the mic, then Record again 🎙️"); return; }
+    if (r !== "ok") { say("Mic didn't start 😕 — try again"); return; }
+    nativeRec = true; recStart = Date.now();
+    $("recBtn").classList.add("on"); $("recBtn").textContent = "⏹️ Stop";
+    say("Recording… 0s 🔴");
+    recTimer = setInterval(() => {
+      const s = (Date.now() - recStart) / 1000;
+      say("Recording… " + s.toFixed(0) + "s 🔴");
+      if (s >= 120) nativeRecToggle();
+    }, 250);
+  } else {
+    nativeRec = false; clearInterval(recTimer);
+    $("recBtn").classList.remove("on"); $("recBtn").textContent = "🎙️ Record";
+    say("Finishing… ⏳");
+    const url = AndroidAudio.stopRecording();
+    if (!url) { say("Too short — hold on a bit longer 🎙️"); return; }
+    loadUrl(url, "Got it! 🎉");
+  }
+}
+window.nativeAudioReady = url => {
+  if (url === "cancel") { say("No sound picked"); return; }
+  if (url === "nopicker") { say("No file picker on this device 😕"); return; }
+  if (!url) { say("Hmm, couldn't open that sound 😕"); return; }
+  loadUrl(url, "Opened! 📂");
+};
+
 async function loadBlob(blob, label) {
   try {
     say("Loading… ⏳");
     const buf = await blob.arrayBuffer();
     const decoded = await getCtx().decodeAudioData(buf);
-    original = toMono(decoded);
-    processed = null; processedKey = "";
-    $("playBtn").disabled = false; $("saveBtn").disabled = false;
-    say(label + " (" + original.duration.toFixed(1) + "s) — press Play!");
+    setOriginal(toMono(decoded), label);
   } catch (e) {
     say("Hmm, couldn't open that sound 😕");
   }
@@ -124,6 +189,7 @@ function toMono(b) {
 
 $("recBtn").onclick = async () => {
   stopPlay();
+  if (window.AndroidAudio) { nativeRecToggle(); return; }
   if (mediaRec && mediaRec.state === "recording") { mediaRec.stop(); return; }
   if (!navigator.mediaDevices || !window.MediaRecorder) {
     // Fallback: let the device's own recorder do it
@@ -158,7 +224,8 @@ $("recBtn").onclick = async () => {
   }
 };
 
-$("openBtn").onclick = () => { stopPlay(); $("fileIn").removeAttribute("capture"); $("fileIn").click(); };
+$("openBtn").onclick = () => { stopPlay();
+  if (window.AndroidAudio) { if (nativeRec) return; say("Pick a sound… 📂"); AndroidAudio.pickFile(); return; } $("fileIn").removeAttribute("capture"); $("fileIn").click(); };
 $("fileIn").onchange = e => {
   const f = e.target.files[0];
   if (f) loadBlob(f, "Opened! 📂");
